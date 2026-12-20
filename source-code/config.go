@@ -34,16 +34,26 @@ public_url =
 ; 可选：通过反向代理在子路径下提供访问时填写。
 ; 例如 base_path = /install，可同时访问 /install/ 和根路径。
 base_path =
+
+; 上传密钥。外部客户端携带此密钥后，可通过 POST /api/upload 上传 IPA。
+; 留空时禁用 HTTP 上传。
+upload_pass =
+
+; 是否显示文件目录入口。设为 false 后，/files/ 也会停止对外提供。
+show_file_directory = true
 `
 
 type Config struct {
-	Directory   string
-	Port        int
-	Bind        string
-	OpenBrowser bool
-	PublicURL   string
-	BasePath    string
-	ConfigDir   string
+	Directory         string
+	Port              int
+	Bind              string
+	OpenBrowser       bool
+	PublicURL         string
+	BasePath          string
+	UploadPass        string
+	HideFileDirectory bool
+	ConfigDir         string
+	StatsPath         string
 }
 
 func ensureConfig(path string) error {
@@ -126,6 +136,14 @@ func loadConfig(path string) (Config, error) {
 				return Config{}, fmt.Errorf("config.ini 第 %d 行 base_path 无效: %w", lineNo, err)
 			}
 			cfg.BasePath = basePath
+		case "upload_pass":
+			cfg.UploadPass = value
+		case "show_file_directory", "show_files":
+			parsed, err := parseConfigBool(value)
+			if err != nil {
+				return Config{}, fmt.Errorf("config.ini 第 %d 行 %s 无效: %w", lineNo, key, err)
+			}
+			cfg.HideFileDirectory = !parsed
 		}
 	}
 	if err := scanner.Err(); err != nil {

@@ -39,6 +39,7 @@ type AppServer struct {
 	homeTemplate    *template.Template
 	installTemplate *template.Template
 	fileTemplate    *template.Template
+	stats           *installStats
 }
 
 func NewAppServer(cfg Config) (*AppServer, error) {
@@ -67,6 +68,12 @@ func NewAppServer(cfg Config) (*AppServer, error) {
 		return nil, fmt.Errorf("读取文件页面模板失败: %w", err)
 	}
 
+	statsPath := cfg.StatsPath
+	if statsPath == "" {
+		statsPath = defaultInstallStatsPath(cfg.Directory)
+	}
+	stats := newInstallStats(statsPath)
+
 	return &AppServer{
 		cfg:             cfg,
 		catalog:         NewCatalog(cfg.Directory),
@@ -74,6 +81,7 @@ func NewAppServer(cfg Config) (*AppServer, error) {
 		homeTemplate:    homeTemplate,
 		installTemplate: installTemplate,
 		fileTemplate:    fileTemplate,
+		stats:           stats,
 	}, nil
 }
 
@@ -81,6 +89,8 @@ func (s *AppServer) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleRoot)
 	mux.HandleFunc("/api/apps", s.handleApps)
+	mux.HandleFunc("/api/upload", s.handleUpload)
+	mux.HandleFunc("/api/install/", s.handleInstallCount)
 	mux.HandleFunc("/api/health", s.handleHealth)
 	mux.HandleFunc("/ipa/", s.handleIPA)
 	mux.HandleFunc("/icon/", s.handleIcon)
@@ -110,6 +120,10 @@ func (s *AppServer) Handler() http.Handler {
 			}
 			if strings.HasPrefix(r.URL.Path, requestBasePath+"/") {
 				rest := strings.TrimPrefix(r.URL.Path, requestBasePath)
+				if s.cfg.HideFileDirectory && isFileDirectoryPath(rest) {
+					http.NotFound(w, r)
+					return
+				}
 				if rest == "/files" {
 					target := requestBasePath + "/files/"
 					if r.URL.RawQuery != "" {
@@ -129,8 +143,17 @@ func (s *AppServer) Handler() http.Handler {
 			}
 		}
 
+		if s.cfg.HideFileDirectory && isFileDirectoryPath(r.URL.Path) {
+			http.NotFound(w, r)
+			return
+		}
+
 		mux.ServeHTTP(w, withRequestBasePath(r, requestBasePath))
 	})
+}
+
+func isFileDirectoryPath(requestPath string) bool {
+	return requestPath == "/files" || strings.HasPrefix(requestPath, "/files/")
 }
 
 func hasImplicitInstallPrefix(requestPath string) bool {
@@ -163,6 +186,7 @@ func installPagePath(basePath, id string) string {
 
 type homePageData struct {
 	BasePath          string
+	ShowFileDirectory bool
 	HomeURL           string
 	FilesURL          string
 	FaviconURL        string
@@ -184,6 +208,7 @@ func (s *AppServer) handleRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	data := homePageData{
 		BasePath:          s.basePathForRequest(r),
+		ShowFileDirectory: !s.cfg.HideFileDirectory,
 		HomeURL:           s.routePath(r, "/"),
 		FilesURL:          s.routePath(r, "/files/"),
 		FaviconURL:        s.routePath(r, "/assets/favicon.svg"),
@@ -222,16 +247,18 @@ type appDTO struct {
 	InstallURL   string `json:"installUrl"`
 	InstallPage  string `json:"installPageUrl"`
 	QRCodeURL    string `json:"qrCodeUrl"`
+	InstallCount int    `json:"installCount"`
 }
 
 type appsResponse struct {
-	Apps        []appDTO    `json:"apps"`
-	Errors      []ScanIssue `json:"errors"`
-	ServerURL   string      `json:"serverUrl"`
-	Directory   string      `json:"directory"`
-	Count       int         `json:"count"`
-	ScannedAt   string      `json:"scannedAt"`
-	GeneratedBy string      `json:"generatedBy"`
+	Apps              []appDTO    `json:"apps"`
+	Errors            []ScanIssue `json:"errors"`
+	ServerURL         string      `json:"serverUrl"`
+	Directory         string      `json:"directory"`
+	Count             int         `json:"count"`
+	TotalInstallCount int         `json:"totalInstallCount"`
+	ScannedAt         string      `json:"scannedAt"`
+	GeneratedBy       string      `json:"generatedBy"`
 }
 
 func (s *AppServer) handleApps(w http.ResponseWriter, r *http.Request) {
@@ -256,13 +283,14 @@ func (s *AppServer) handleApps(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response := appsResponse{
-		Apps:        apps,
-		Errors:      issues,
-		ServerURL:   base,
-		Directory:   filepath.Base(s.cfg.Directory),
-		Count:       len(apps),
-		ScannedAt:   time.Now().Format(time.RFC3339),
-		GeneratedBy: "IPA Publisher",
+		Apps:              apps,
+		Errors:            issues,
+		ServerURL:         base,
+		Directory:         filepath.Base(s.cfg.Directory),
+		Count:             len(apps),
+		TotalInstallCount: s.stats.Total(),
+		ScannedAt:         time.Now().Format(time.RFC3339),
+		GeneratedBy:       "IPA Publisher",
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -293,7 +321,42 @@ func (s *AppServer) appDTO(r *http.Request, app *App, base string) appDTO {
 		InstallURL:   itmsServicesURL(manifestURL),
 		InstallPage:  base + installPagePath(basePath, app.ID),
 		QRCodeURL:    s.routePath(r, "/qr/"+app.ID+".png?v="+strconv.FormatInt(app.ModTime.Unix(), 10)),
+		InstallCount: s.stats.Count(app.ID),
 	}
+}
+
+type installCountResponse struct {
+	ID                string `json:"id"`
+	InstallCount      int    `json:"installCount"`
+	TotalInstallCount int    `json:"totalInstallCount"`
+}
+
+func (s *AppServer) handleInstallCount(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowedWithAllow(w, http.MethodPost)
+		return
+	}
+
+	id, ok := routeID(r.URL.Path, "/api/install/", "")
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if _, ok := s.catalog.Find(id); !ok {
+		http.NotFound(w, r)
+		return
+	}
+
+	count, err := s.stats.Increment(id)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "保存安装统计失败: "+err.Error())
+		return
+	}
+	writeJSONResponse(w, http.StatusOK, installCountResponse{
+		ID:                id,
+		InstallCount:      count,
+		TotalInstallCount: s.stats.Total(),
+	})
 }
 
 func (s *AppServer) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -399,10 +462,12 @@ func (s *AppServer) handleQR(w http.ResponseWriter, r *http.Request) {
 }
 
 type installPageData struct {
+	ID                string
 	Name              string
 	Version           string
 	BundleID          string
 	BasePath          string
+	ShowFileDirectory bool
 	HomeURL           string
 	FilesURL          string
 	IconURL           string
@@ -412,7 +477,7 @@ type installPageData struct {
 	AppleTouchIconURL string
 	ThemeScriptURL    string
 	StylesheetURL     string
-	AppScriptURL      string
+	InstallScriptURL  string
 }
 
 func (s *AppServer) handleInstall(w http.ResponseWriter, r *http.Request) {
@@ -434,10 +499,12 @@ func (s *AppServer) handleInstall(w http.ResponseWriter, r *http.Request) {
 	base := s.serverBaseURL(r)
 	basePath := s.basePathForRequest(r)
 	data := installPageData{
+		ID:                app.ID,
 		Name:              app.Name,
 		Version:           app.Version,
 		BundleID:          app.BundleID,
 		BasePath:          basePath,
+		ShowFileDirectory: !s.cfg.HideFileDirectory,
 		HomeURL:           s.routePath(r, "/"),
 		FilesURL:          s.routePath(r, "/files/"),
 		IconURL:           s.routePath(r, "/icon/"+app.ID+".png?v="+strconv.FormatInt(app.ModTime.Unix(), 10)),
@@ -447,7 +514,7 @@ func (s *AppServer) handleInstall(w http.ResponseWriter, r *http.Request) {
 		AppleTouchIconURL: s.routePath(r, "/assets/apple-touch-icon.png"),
 		ThemeScriptURL:    s.routePath(r, "/assets/theme.js"),
 		StylesheetURL:     s.routePath(r, "/assets/styles.css"),
-		AppScriptURL:      s.routePath(r, "/assets/app.js"),
+		InstallScriptURL:  s.routePath(r, "/assets/install.js"),
 	}
 
 	var page bytes.Buffer
@@ -497,6 +564,10 @@ type filePageData struct {
 func (s *AppServer) handleFiles(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		methodNotAllowed(w)
+		return
+	}
+	if s.cfg.HideFileDirectory {
+		http.NotFound(w, r)
 		return
 	}
 
@@ -874,8 +945,21 @@ func setPageHeaders(w http.ResponseWriter) {
 }
 
 func methodNotAllowed(w http.ResponseWriter) {
-	w.Header().Set("Allow", "GET, HEAD")
+	methodNotAllowedWithAllow(w, "GET, HEAD")
+}
+
+func methodNotAllowedWithAllow(w http.ResponseWriter, allow string) {
+	w.Header().Set("Allow", allow)
 	http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+}
+
+func writeJSONResponse(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	encoder := json.NewEncoder(w)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(value)
 }
 
 func writeJSONError(w http.ResponseWriter, status int, message string) {

@@ -585,7 +585,7 @@ func assertPNG(t *testing.T, handler http.Handler, target string) {
 	if response.Header().Get("Content-Type") != "image/png" {
 		t.Fatalf("%s content type = %q", target, response.Header().Get("Content-Type"))
 	}
-	if _, format, err := image.DecodeConfig(bytes.NewReader(response.Body.Bytes())); err != nil || format != "png" {
+	if _, format, err := image.Decode(bytes.NewReader(response.Body.Bytes())); err != nil || format != "png" {
 		t.Fatalf("%s is not a valid PNG: format=%q err=%v", target, format, err)
 	}
 }

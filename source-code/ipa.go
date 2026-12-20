@@ -3,9 +3,13 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"compress/flate"
+	"compress/zlib"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"hash/crc32"
 	"image"
 	_ "image/jpeg"
 	"image/png"
@@ -481,24 +485,43 @@ func extractBestIcon(zr *zip.ReadCloser, appPrefix string, names []string) ([]by
 		return candidates[i].file.UncompressedSize64 > candidates[j].file.UncompressedSize64
 	})
 
-	best := candidates[0]
-	data, err := readZipFile(best.file, maxIconBytes)
-	if err != nil {
-		return nil, err
-	}
-	if best.format == "png" {
-		return data, nil
+	for _, candidate := range candidates {
+		data, err := readZipFile(candidate.file, maxIconBytes)
+		if err != nil {
+			continue
+		}
+
+		if header, ok := parsePNGHeader(data); ok && header.cgbi {
+			img, err := decodeCgBIPNG(data)
+			if err != nil {
+				continue
+			}
+			var output bytes.Buffer
+			if err := png.Encode(&output, img); err != nil {
+				continue
+			}
+			return output.Bytes(), nil
+		}
+
+		if candidate.format == "png" {
+			if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
+				continue
+			}
+			return data, nil
+		}
+
+		img, _, err := image.Decode(bytes.NewReader(data))
+		if err != nil {
+			continue
+		}
+		var output bytes.Buffer
+		if err := png.Encode(&output, img); err != nil {
+			continue
+		}
+		return output.Bytes(), nil
 	}
 
-	img, _, err := image.Decode(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	var output bytes.Buffer
-	if err := png.Encode(&output, img); err != nil {
-		return nil, err
-	}
-	return output.Bytes(), nil
+	return nil, nil
 }
 
 func iconMatchScore(base string, names []string) int64 {
@@ -533,6 +556,53 @@ func iconMatchScore(base string, names []string) int64 {
 	return score
 }
 
+const pngSignature = "\x89PNG\r\n\x1a\n"
+
+type pngHeaderInfo struct {
+	width       int
+	height      int
+	bitDepth    byte
+	colorType   byte
+	compression byte
+	filter      byte
+	interlace   byte
+	cgbi        bool
+}
+
+func parsePNGHeader(data []byte) (pngHeaderInfo, bool) {
+	if len(data) < 8 || string(data[:8]) != pngSignature {
+		return pngHeaderInfo{}, false
+	}
+
+	var header pngHeaderInfo
+	for offset := 8; offset+12 <= len(data); {
+		length := binary.BigEndian.Uint32(data[offset : offset+4])
+		if uint64(length)+12 > uint64(len(data)-offset) {
+			return pngHeaderInfo{}, false
+		}
+		chunkType := string(data[offset+4 : offset+8])
+		chunkData := data[offset+8 : offset+8+int(length)]
+		switch chunkType {
+		case "CgBI":
+			header.cgbi = true
+		case "IHDR":
+			if len(chunkData) != 13 {
+				return pngHeaderInfo{}, false
+			}
+			header.width = int(binary.BigEndian.Uint32(chunkData[0:4]))
+			header.height = int(binary.BigEndian.Uint32(chunkData[4:8]))
+			header.bitDepth = chunkData[8]
+			header.colorType = chunkData[9]
+			header.compression = chunkData[10]
+			header.filter = chunkData[11]
+			header.interlace = chunkData[12]
+			return header, true
+		}
+		offset += 12 + int(length)
+	}
+	return pngHeaderInfo{}, false
+}
+
 func imageInfo(file *zip.File) (string, int, int, error) {
 	rc, err := file.Open()
 	if err != nil {
@@ -540,17 +610,226 @@ func imageInfo(file *zip.File) (string, int, int, error) {
 	}
 	defer rc.Close()
 
-	cfg, format, err := image.DecodeConfig(rc)
+	prefix, err := io.ReadAll(io.LimitReader(rc, 128))
 	if err != nil {
 		return "", 0, 0, err
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxIconDimension || cfg.Height > maxIconDimension {
-		return "", 0, 0, fmt.Errorf("图标尺寸无效")
+	if header, ok := parsePNGHeader(prefix); ok && header.cgbi {
+		if err := validateIconDimensions(header.width, header.height); err != nil {
+			return "", 0, 0, err
+		}
+		return "cgbi", header.width, header.height, nil
 	}
-	if int64(cfg.Width)*int64(cfg.Height) > maxIconPixels {
-		return "", 0, 0, fmt.Errorf("图标像素过大")
+
+	cfg, format, err := image.DecodeConfig(io.MultiReader(bytes.NewReader(prefix), rc))
+	if err != nil {
+		return "", 0, 0, err
+	}
+	if err := validateIconDimensions(cfg.Width, cfg.Height); err != nil {
+		return "", 0, 0, err
 	}
 	return format, cfg.Width, cfg.Height, nil
+}
+
+func validateIconDimensions(width, height int) error {
+	if width <= 0 || height <= 0 || width > maxIconDimension || height > maxIconDimension {
+		return fmt.Errorf("图标尺寸无效")
+	}
+	if int64(width)*int64(height) > maxIconPixels {
+		return fmt.Errorf("图标像素过大")
+	}
+	return nil
+}
+
+func decodeCgBIPNG(data []byte) (image.Image, error) {
+	header, ok := parsePNGHeader(data)
+	if !ok || !header.cgbi {
+		return nil, fmt.Errorf("不是有效的 CgBI PNG")
+	}
+	if err := validateIconDimensions(header.width, header.height); err != nil {
+		return nil, err
+	}
+	if header.bitDepth != 8 || (header.colorType != 2 && header.colorType != 6) || header.compression != 0 || header.filter != 0 || header.interlace > 1 {
+		return nil, fmt.Errorf("不支持的 CgBI PNG 格式")
+	}
+
+	var ihdr []byte
+	var compressed bytes.Buffer
+	hasCgBI := false
+	for offset := 8; offset < len(data); {
+		if len(data)-offset < 12 {
+			return nil, fmt.Errorf("CgBI PNG 数据块不完整")
+		}
+		length := binary.BigEndian.Uint32(data[offset : offset+4])
+		if length > uint32(maxIconBytes) || uint64(length)+12 > uint64(len(data)-offset) {
+			return nil, fmt.Errorf("CgBI PNG 数据块过大")
+		}
+		chunkType := string(data[offset+4 : offset+8])
+		chunkData := data[offset+8 : offset+8+int(length)]
+		switch chunkType {
+		case "CgBI":
+			hasCgBI = true
+		case "IHDR":
+			if ihdr != nil {
+				return nil, fmt.Errorf("CgBI PNG 包含重复 IHDR")
+			}
+			ihdr = append([]byte(nil), chunkData...)
+		case "IDAT":
+			if ihdr == nil {
+				return nil, fmt.Errorf("CgBI PNG 的 IDAT 位于 IHDR 之前")
+			}
+			compressed.Write(chunkData)
+		}
+		offset += 12 + int(length)
+		if chunkType == "IEND" {
+			break
+		}
+	}
+	if !hasCgBI || len(ihdr) != 13 || compressed.Len() == 0 {
+		return nil, fmt.Errorf("CgBI PNG 缺少必要数据块")
+	}
+
+	bytesPerPixel := 3
+	if header.colorType == 6 {
+		bytesPerPixel = 4
+	}
+	expectedSize := expectedPNGDataSize(header.width, header.height, bytesPerPixel, header.interlace)
+	flateReader := flate.NewReader(bytes.NewReader(compressed.Bytes()))
+	raw, err := io.ReadAll(io.LimitReader(flateReader, expectedSize+1))
+	closeErr := flateReader.Close()
+	if err != nil {
+		return nil, fmt.Errorf("解压 CgBI PNG 失败: %w", err)
+	}
+	if closeErr != nil {
+		return nil, fmt.Errorf("解压 CgBI PNG 失败: %w", closeErr)
+	}
+	if int64(len(raw)) != expectedSize {
+		return nil, fmt.Errorf("CgBI PNG 解压后尺寸无效")
+	}
+
+	var zlibData bytes.Buffer
+	zlibWriter, err := zlib.NewWriterLevel(&zlibData, zlib.BestSpeed)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := zlibWriter.Write(raw); err != nil {
+		return nil, err
+	}
+	if err := zlibWriter.Close(); err != nil {
+		return nil, err
+	}
+
+	var rebuilt bytes.Buffer
+	rebuilt.WriteString(pngSignature)
+	writePNGChunk(&rebuilt, "IHDR", ihdr)
+	writePNGChunk(&rebuilt, "IDAT", zlibData.Bytes())
+	writePNGChunk(&rebuilt, "IEND", nil)
+
+	img, err := png.Decode(&rebuilt)
+	if err != nil {
+		return nil, fmt.Errorf("重建标准 PNG 失败: %w", err)
+	}
+	return normalizeCgBIImage(img, header.colorType)
+}
+
+func expectedPNGDataSize(width, height, bytesPerPixel int, interlace byte) int64 {
+	if interlace == 0 {
+		return int64(height) * (1 + int64(width)*int64(bytesPerPixel))
+	}
+
+	startX := [...]int{0, 4, 0, 2, 0, 1, 0}
+	startY := [...]int{0, 0, 4, 0, 2, 0, 1}
+	stepX := [...]int{8, 8, 4, 4, 2, 2, 1}
+	stepY := [...]int{8, 8, 8, 4, 4, 2, 2}
+	var total int64
+	for i := 0; i < len(startX); i++ {
+		if width <= startX[i] || height <= startY[i] {
+			continue
+		}
+		passWidth := (width - startX[i] + stepX[i] - 1) / stepX[i]
+		passHeight := (height - startY[i] + stepY[i] - 1) / stepY[i]
+		total += int64(passHeight) * (1 + int64(passWidth)*int64(bytesPerPixel))
+	}
+	return total
+}
+
+func writePNGChunk(dst *bytes.Buffer, chunkType string, data []byte) {
+	var length [4]byte
+	binary.BigEndian.PutUint32(length[:], uint32(len(data)))
+	dst.Write(length[:])
+	dst.WriteString(chunkType)
+	dst.Write(data)
+
+	checksum := crc32.NewIEEE()
+	_, _ = checksum.Write([]byte(chunkType))
+	_, _ = checksum.Write(data)
+	var crc [4]byte
+	binary.BigEndian.PutUint32(crc[:], checksum.Sum32())
+	dst.Write(crc[:])
+}
+
+func normalizeCgBIImage(img image.Image, colorType byte) (image.Image, error) {
+	bounds := img.Bounds()
+	switch colorType {
+	case 6:
+		src, ok := img.(*image.NRGBA)
+		if !ok {
+			return nil, fmt.Errorf("不支持的 CgBI RGBA 图像类型 %T", img)
+		}
+		dst := image.NewNRGBA(bounds)
+		for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+			for x := bounds.Min.X; x < bounds.Max.X; x++ {
+				srcOffset := src.PixOffset(x, y)
+				dstOffset := dst.PixOffset(x, y)
+				blue := src.Pix[srcOffset]
+				green := src.Pix[srcOffset+1]
+				red := src.Pix[srcOffset+2]
+				alpha := src.Pix[srcOffset+3]
+				if alpha == 0 {
+					red, green, blue = 0, 0, 0
+				} else if alpha != 255 {
+					red = unpremultiplyChannel(red, alpha)
+					green = unpremultiplyChannel(green, alpha)
+					blue = unpremultiplyChannel(blue, alpha)
+				}
+				dst.Pix[dstOffset] = red
+				dst.Pix[dstOffset+1] = green
+				dst.Pix[dstOffset+2] = blue
+				dst.Pix[dstOffset+3] = alpha
+			}
+		}
+		return dst, nil
+	case 2:
+		src, ok := img.(*image.RGBA)
+		if !ok {
+			return nil, fmt.Errorf("不支持的 CgBI RGB 图像类型 %T", img)
+		}
+		dst := image.NewRGBA(bounds)
+		for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+			for x := bounds.Min.X; x < bounds.Max.X; x++ {
+				srcOffset := src.PixOffset(x, y)
+				dstOffset := dst.PixOffset(x, y)
+				dst.Pix[dstOffset] = src.Pix[srcOffset+2]
+				dst.Pix[dstOffset+1] = src.Pix[srcOffset+1]
+				dst.Pix[dstOffset+2] = src.Pix[srcOffset]
+				dst.Pix[dstOffset+3] = src.Pix[srcOffset+3]
+			}
+		}
+		return dst, nil
+	default:
+		return nil, fmt.Errorf("不支持的 CgBI 颜色类型")
+	}
+}
+
+func unpremultiplyChannel(value, alpha byte) byte {
+	if alpha == 0 {
+		return 0
+	}
+	unmultiplied := (int(value)*255 + int(alpha)/2) / int(alpha)
+	if unmultiplied > 255 {
+		unmultiplied = 255
+	}
+	return byte(unmultiplied)
 }
 
 func max64(left, right int64) int64 {

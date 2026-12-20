@@ -1,17 +1,19 @@
 # IPA 发布器
 
-一个面向 Windows 的轻量 IPA HTTP 发布工具。将 IPA 文件放入指定目录后，程序会自动读取应用名称、版本、Bundle ID 和图标，并在网页中生成安装入口与二维码。
+一个面向 Windows 的轻量 IPA HTTP 发布工具。将 IPA 文件放入指定目录，或通过带密钥的上传接口发送后，程序会自动读取应用名称、版本、Bundle ID 和图标，并在网页中生成安装入口与二维码。
 
 ## 功能
 
 - 递归扫描发布目录中的 `.ipa` 文件。
+- 支持通过带访问密钥的 `POST /api/upload` 上传 IPA 到发布目录。
 - 读取 `Info.plist`，支持 XML 与二进制 plist。
+- 解析标准 PNG/JPEG 与 Apple CgBI PNG 图标；CgBI 图标会自动转换为浏览器可显示的标准 PNG，并在候选图标损坏时自动回退。
 - 调用 `https://api.palera.in/genPlist` 生成 OTA manifest，`fetchurl` 指向本机 IPA 下载地址。
 - 提供 `itms-services://` 安装链接。
-- 网页展示应用名称、版本、Bundle ID、最低系统版本和图标。
+- 网页展示应用名称、版本、Bundle ID、最低系统版本、图标和每个应用的安装次数，并汇总总安装次数。
 - 安装按钮可直接调起 iPhone 安装流程。
 - 二维码指向应用安装页，使用 iPhone 相机扫码后即可继续安装。
-- 发布目录内的所有文件均可通过“文件目录”浏览和下载。
+- 默认提供“文件目录”浏览和下载；可通过 `show_file_directory` 隐藏入口并关闭 `/files/` 访问。
 - 支持 IPA Range 下载和手机响应式布局。
 - 主题支持“自动 / 白天 / 夜间”循环切换：自动模式跟随 Windows 系统外观，手动选择会保存在浏览器中。
 - 常驻 Windows 通知区域：双击托盘图标打开网页，右键菜单提供“开机自启”“重启”和“退出”。
@@ -27,7 +29,7 @@
 5. 确保 iPhone 与电脑连接同一个 Wi-Fi，然后使用页面显示的局域网地址访问。
 6. 点按“安装”，或点按“二维码”后使用 iPhone 相机扫码。
 
-程序启动时会扫描一次 IPA；之后可在网页上点击“重新扫描”加载新增或更新的文件。
+程序启动时会扫描一次 IPA；之后可在网页上点击“重新扫描”加载新增或更新的文件。如需从其他设备自动上传 IPA，可在 `config.ini` 中配置 `upload_pass` 后调用 HTTP 上传接口，详见下文。
 
 ## 配置
 
@@ -40,6 +42,9 @@ port = 8080
 bind = 0.0.0.0
 open_browser = true
 public_url =
+base_path =
+upload_pass =
+show_file_directory = true
 ```
 
 | 配置项 | 说明 |
@@ -49,8 +54,52 @@ public_url =
 | `bind` | 监听地址。`0.0.0.0` 允许局域网访问；`127.0.0.1` 仅允许本机访问。 |
 | `open_browser` | 是否在启动后自动打开浏览器，可填 `true` 或 `false`。 |
 | `public_url` | 可选。通过 HTTPS 反向代理发布时填写外部地址，例如 `https://ipa.example.com`。填写后 `fetchurl`、安装页、安装链接和二维码中的本机地址都会使用该地址。 |
+| `base_path` | 可选。通过反向代理在子路径下提供访问时填写，例如 `/install`。 |
+| `upload_pass` | 可选。HTTP 上传密钥。留空时禁用上传接口；配置后可通过 `POST /api/upload` 上传 IPA。 |
+| `show_file_directory` | 是否显示并提供文件目录入口，默认 `true`。设为 `false` 后页面不再显示“文件目录”，`/files/` 也会返回 `404`；IPA 下载和安装功能不受影响。 |
 
 修改配置后需要重启程序。可右键点击通知区域图标，选择“重启”；这里重启的是 IPA 发布器进程，不会重启电脑。
+
+## HTTP 上传 IPA
+
+配置非空 `upload_pass` 后，可使用 `POST /api/upload` 上传 IPA。上传内容使用 `multipart/form-data`，文件字段名为 `file`。
+
+密钥支持以下三种传递方式：
+
+- 请求头 `X-Upload-Pass: YOUR_KEY`（推荐，避免密钥出现在访问日志中）。
+- `Authorization: Bearer YOUR_KEY`。
+- URL 查询参数 `?upload_pass=YOUR_KEY`。
+
+Windows PowerShell 示例：
+
+```powershell
+curl.exe -X POST "http://192.168.1.20:9000/api/upload" -H "X-Upload-Pass: YOUR_KEY" -F "file=@App.ipa"
+```
+
+Linux / macOS 示例：
+
+```bash
+curl -X POST "http://192.168.1.20:9000/api/upload" \
+  -H "X-Upload-Pass: YOUR_KEY" \
+  -F "file=@App.ipa"
+```
+
+- `upload_pass` 留空时上传接口返回 `403`，密钥缺失或错误返回 `401`。
+- 只接受 `.ipa` 文件，最大 `8 GiB`；服务端会先验证 IPA 能解析出 `Info.plist`，再保存到 `directory` 根目录并刷新应用列表。
+- 同名文件会被覆盖。
+- 如果配置了 `base_path = /install`，上传地址使用 `http://<host>:<port>/install/api/upload`。
+- 成功时返回 JSON，例如：
+
+  ```json
+  {"ok":true,"file":"App.ipa","id":"0123456789abcdef","name":"示例应用","version":"1.0.0","installPageUrl":"http://192.168.1.20:9000/install/0123456789abcdef"}
+  ```
+
+## 安装统计
+
+- 每个应用卡片显示该应用的安装次数，首页概览显示总安装次数。
+- 用户点击首页或安装页的“安装”按钮时，次数加一。该数字表示安装按钮的触发次数，不代表 iOS 已完成安装。
+- 统计保存在用户配置目录下的 `ipa-publish/install-stats-<发布目录哈希>.json`（Windows 通常位于 `%AppData%\ipa-publish`，Linux 通常位于 `~/.config/ipa-publish`），重启后保留。
+- 统计与 IPA 的相对路径对应；重命名或移动 IPA 后会被视为一个新应用。
 
 ## OTA manifest 生成方式
 
@@ -118,9 +167,10 @@ IPA发布器.exe -version
 
 ## 安全说明
 
-- 本工具没有登录或访问控制。
-- 发布目录内的所有文件都会通过 `/files/` 对外提供下载。
-- 请只在可信局域网内运行，不要将发布目录指向包含隐私文件、配置或密钥的目录。
+- 应用浏览、安装页和安装统计接口没有登录或访问控制，请只在可信局域网内运行。
+- HTTP 上传接口仅在 `upload_pass` 非空时启用。它使用共享密钥，不提供用户级权限；推荐通过请求头传递密钥，避免密钥写入代理访问日志。
+- 默认情况下，发布目录内的所有文件都会通过 `/files/` 对外提供下载。设置 `show_file_directory = false` 后页面入口会隐藏且 `/files/` 返回 `404`，但 IPA 下载和安装接口仍可访问，因此该选项不能替代访问控制。
+- 不要将发布目录指向包含隐私文件、配置或密钥的目录。
 - OTA manifest 由第三方 `api.palera.in` 生成，会向其传递 Bundle ID、应用名称、版本和本机 IPA 下载地址。
 - 如需公网访问，请在前面增加 HTTPS 反向代理和身份认证，并设置 `public_url`。
 - 不建议直接暴露 Windows 电脑的 HTTP 端口到互联网。
@@ -167,6 +217,12 @@ source-code/
 
 点击页面中的“重新扫描”。程序会根据文件大小和修改时间刷新解析缓存。
 
+### 应用卡片没有显示图标
+
+- 新版会识别 Apple 私有 `CgBI` PNG 并转换为浏览器可显示的标准 PNG。
+- 首选图标损坏或无法解码时，程序会继续尝试其他匹配的图标候选；全部失败时才显示首字母占位图标。
+- 更新 IPA 后点击页面中的“重新扫描”。如果仍然没有图标，请确认 IPA 的 `Info.plist` 图标字段与包内图标文件匹配，且图标文件未损坏。
+
 ### 端口被占用
 
 修改 `config.ini` 中的 `port`，然后重启程序。可用以下命令检查端口占用：
@@ -174,6 +230,15 @@ source-code/
 ```powershell
 Get-NetTCPConnection -LocalPort 8080
 ```
+
+### HTTP 上传返回 403 或 401
+
+- `403`：`config.ini` 中的 `upload_pass` 为空，HTTP 上传功能未启用。
+- `401`：没有携带密钥，或 `upload_pass`、`X-Upload-Pass`、`Authorization: Bearer` 中的密钥不正确。
+
+### 文件目录入口消失或返回 404
+
+检查 `config.ini` 中的 `show_file_directory`。设置为 `false` 时不会显示文件目录入口，直接访问 `/files/` 也会返回 `404`。
 
 ## GitHub Actions 自动发布
 
@@ -183,10 +248,20 @@ Get-NetTCPConnection -LocalPort 8080
 - `ipa-publish-linux-arm64`
 - `ipa-publish-linux-amd64`
 
-推送 `v*` 标签（例如 `v1.1.2`）时，三个文件会自动附加到对应的 GitHub Release；普通构建产物可在 Actions 运行记录中下载。
+推送 `v*` 标签（例如 `v1.2.0`）时，三个文件会自动附加到对应的 GitHub Release；普通构建产物可在 Actions 运行记录中下载。
 
 Linux 版本提供 HTTP 发布服务；Windows 托盘图标、开机自启和控制台自动隐藏仅适用于 Windows。
 
+## 更新记录
+
+### v1.2.0
+
+- 新增带访问密钥的 HTTP 上传接口 `POST /api/upload`。
+- 新增应用安装次数与总安装次数统计，并持久化保存。
+- 新增 `show_file_directory` 配置，可隐藏文件目录入口并关闭 `/files/`。
+- 修复 Apple CgBI PNG 图标无法在网页显示的问题，并增加候选图标回退与回归测试。
+- 补充 HTTP 上传、安装统计、文件目录、图标解析和 Linux 多架构发布说明。
+
 ## 版本
 
-当前版本：`1.1.2`
+当前版本：`1.2.0`

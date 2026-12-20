@@ -657,7 +657,7 @@ img {
 
 .hero-stats {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1px;
   margin-top: 26px;
   overflow: hidden;
@@ -677,6 +677,7 @@ img {
   font-weight: 650;
   letter-spacing: -0.045em;
   line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 .stat span {
@@ -1067,6 +1068,11 @@ img {
 .fact-bundle dd {
   font-family: var(--font-mono);
   font-size: 11px;
+}
+
+.app-install-count {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
 }
 
 .app-path {
@@ -2081,7 +2087,11 @@ img {
   }
 
   .stat {
-    padding: 19px 17px;
+    padding: 18px 12px;
+  }
+
+  .stat strong {
+    font-size: 30px;
   }
 
   .section-heading {

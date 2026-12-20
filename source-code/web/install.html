@@ -16,8 +16,9 @@
   <link rel="apple-touch-icon" sizes="180x180" href="{{.AppleTouchIconURL}}">
   <script src="{{.ThemeScriptURL}}"></script>
   <link rel="stylesheet" href="{{.StylesheetURL}}">
+  <script src="{{.InstallScriptURL}}" defer></script>
 </head>
-<body class="page-install" data-base-path="{{.BasePath}}">
+<body class="page-install" data-base-path="{{.BasePath}}" data-app-id="{{.ID}}">
   <div class="ambient ambient-one" aria-hidden="true"></div>
   <div class="ambient ambient-two" aria-hidden="true"></div>
 
@@ -32,7 +33,9 @@
       </a>
       <nav class="site-nav" aria-label="主导航">
         <a class="nav-link" href="{{.HomeURL}}">应用列表</a>
+        {{if .ShowFileDirectory}}
         <a class="nav-link" href="{{.FilesURL}}">文件目录</a>
+        {{end}}
         <button class="theme-toggle" data-theme-toggle type="button">
           <span class="theme-icon" aria-hidden="true"></span>
           <span class="theme-label">自动</span>

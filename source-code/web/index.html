@@ -18,7 +18,7 @@
   <link rel="stylesheet" href="{{.StylesheetURL}}">
   <script src="{{.AppScriptURL}}" defer></script>
 </head>
-<body class="page-home" data-base-path="{{.BasePath}}">
+<body class="page-home" data-base-path="{{.BasePath}}" data-show-files="{{.ShowFileDirectory}}">
   <div class="ambient ambient-one" aria-hidden="true"></div>
   <div class="ambient ambient-two" aria-hidden="true"></div>
 
@@ -32,7 +32,9 @@
         </span>
       </a>
       <nav class="site-nav" aria-label="主导航">
+        {{if .ShowFileDirectory}}
         <a class="nav-link" href="{{.FilesURL}}">文件目录</a>
+        {{end}}
         <button class="nav-refresh" id="refreshButton" type="button">
           <span class="refresh-icon" aria-hidden="true"></span>
           <span>刷新</span>
@@ -53,7 +55,9 @@
         <p class="hero-lead">将 IPA 文件放进发布目录，即可在同一个局域网内浏览、扫码并安装。无需上传，无需第三方服务。</p>
         <div class="hero-actions">
           <a class="button button-primary" href="#apps">浏览应用</a>
+          {{if .ShowFileDirectory}}
           <a class="button button-quiet" href="{{.FilesURL}}">打开文件目录</a>
+          {{end}}
         </div>
       </div>
 
@@ -70,6 +74,10 @@
           <div class="stat">
             <strong id="issueCount">—</strong>
             <span>解析问题</span>
+          </div>
+          <div class="stat">
+            <strong id="totalInstallCount">—</strong>
+            <span>总安装次数</span>
           </div>
         </div>
         <div class="server-card">
@@ -116,7 +124,9 @@
         <span class="empty-icon" aria-hidden="true"></span>
         <h3 id="emptyTitle">发布目录中还没有 IPA</h3>
         <p id="emptyMessage">把 .ipa 文件放入配置的发布目录，然后点击“重新扫描”。</p>
+        {{if .ShowFileDirectory}}
         <a class="button button-secondary" id="emptyAction" href="{{.FilesURL}}">打开文件目录</a>
+        {{end}}
       </div>
 
       <div class="error-panel" id="errorPanel" role="alert" hidden>
@@ -167,6 +177,10 @@
         <div class="fact">
           <dt>最低系统</dt>
           <dd class="app-os"></dd>
+        </div>
+        <div class="fact">
+          <dt>安装次数</dt>
+          <dd class="app-install-count"></dd>
         </div>
       </dl>
       <p class="app-path" title=""></p>

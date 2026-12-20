@@ -2,6 +2,7 @@
 
 (() => {
   const basePath = document.body?.dataset.basePath || "";
+  const showFileDirectory = document.body?.dataset.showFiles !== "false";
   const route = (value) => basePath + value;
   const installPageRoute = (id) => basePath ? `${basePath}/${encodeURIComponent(id)}` : `/install/${encodeURIComponent(id)}`;
 
@@ -22,6 +23,7 @@
     Object.assign(elements, {
       appCount: document.getElementById("appCount"),
       issueCount: document.getElementById("issueCount"),
+      totalInstallCount: document.getElementById("totalInstallCount"),
       serverAddress: document.getElementById("serverAddress"),
       resultSummary: document.getElementById("resultSummary"),
       searchInput: document.getElementById("searchInput"),
@@ -186,6 +188,13 @@
     elements.issueCount.textContent = String(state.errors.length);
     elements.issueCount.closest(".stat").classList.toggle("has-issues", state.errors.length > 0);
 
+    const totalInstallCount = Number.isFinite(Number(payload.totalInstallCount))
+      ? Math.max(0, Math.trunc(Number(payload.totalInstallCount)))
+      : state.apps.reduce((sum, app) => sum + normalizeCount(app.installCount), 0);
+    if (elements.totalInstallCount) {
+      elements.totalInstallCount.textContent = String(totalInstallCount);
+    }
+
     const serverURL = typeof payload.serverUrl === "string" && payload.serverUrl ? payload.serverUrl : window.location.origin;
     const address = serverURL.replace(/\/+$/, "") + basePath + "/";
     elements.serverAddress.textContent = address.replace(/^https?:\/\//, "");
@@ -214,11 +223,15 @@
     if (!hasApps && state.loadedOnce) {
       elements.emptyTitle.textContent = "发布目录中还没有 IPA";
       elements.emptyMessage.textContent = "把 .ipa 文件放入配置的发布目录，然后点击“重新扫描”。";
-      elements.emptyAction.hidden = false;
+      if (elements.emptyAction) {
+        elements.emptyAction.hidden = !showFileDirectory;
+      }
     } else if (hasApps && !hasResults) {
       elements.emptyTitle.textContent = "没有匹配的应用";
       elements.emptyMessage.textContent = "试试应用名称、Bundle ID、版本号或文件路径中的其他关键词。";
-      elements.emptyAction.hidden = true;
+      if (elements.emptyAction) {
+        elements.emptyAction.hidden = true;
+      }
     }
 
     updateResultSummary(filtered.length);
@@ -250,6 +263,8 @@
     fragment.querySelector(".app-bundle").title = bundleID;
     fragment.querySelector(".app-size").textContent = formatBytes(app.size);
     fragment.querySelector(".app-os").textContent = app.minimumOS ? `iOS ${app.minimumOS}` : "未指定";
+    const installCount = fragment.querySelector(".app-install-count");
+    installCount.textContent = String(normalizeCount(app.installCount));
 
     const path = fragment.querySelector(".app-path");
     path.textContent = relativePath;
@@ -258,12 +273,47 @@
     const install = fragment.querySelector(".app-install");
     install.href = textValue(app.installUrl, id ? installPageRoute(id) : "#");
     install.setAttribute("aria-label", `安装 ${name}`);
+    install.addEventListener("click", () => recordInstall(id, installCount));
 
     const qrButton = fragment.querySelector(".app-qr");
     qrButton.addEventListener("click", () => openQrDialog(app));
     qrButton.setAttribute("aria-label", `显示 ${name} 的安装二维码`);
 
     return fragment;
+  }
+
+  function recordInstall(appId, countElement) {
+    if (!appId) {
+      return;
+    }
+    fetch(route(`/api/install/${encodeURIComponent(appId)}`), {
+      method: "POST",
+      headers: { "Accept": "application/json" },
+      cache: "no-store",
+      keepalive: true
+    })
+      .then(async (response) => {
+        if (!response.ok) {
+          return;
+        }
+        const payload = await response.json().catch(() => null);
+        if (!payload) {
+          return;
+        }
+        const count = normalizeCount(payload.installCount);
+        if (countElement) {
+          countElement.textContent = String(Math.max(normalizeCount(countElement.textContent), count));
+        }
+        const app = state.apps.find((item) => item && item.id === appId);
+        if (app) {
+          app.installCount = count;
+        }
+        if (elements.totalInstallCount) {
+          const total = normalizeCount(payload.totalInstallCount);
+          elements.totalInstallCount.textContent = String(Math.max(normalizeCount(elements.totalInstallCount.textContent), total));
+        }
+      })
+      .catch(() => {});
   }
 
   function openQrDialog(app) {
@@ -370,6 +420,11 @@
 
   function textValue(value, fallback) {
     return typeof value === "string" && value.trim() ? value.trim() : fallback;
+  }
+
+  function normalizeCount(value) {
+    const count = Number(value);
+    return Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0;
   }
 
   function formatBytes(value) {
