@@ -128,13 +128,16 @@ IPA发布器.exe -version
 ## 目录结构
 
 ```text
+.github/
+  workflows/
+    release.yml
+README.md
 IPA发布器.exe
 config.ini
 source-code/
   *.go
   go.mod
   go.sum
-  README.md
   web/
   ipas/
     YourApp.ipa
@@ -171,6 +174,18 @@ source-code/
 ```powershell
 Get-NetTCPConnection -LocalPort 8080
 ```
+
+## GitHub Actions 自动发布
+
+推送到 `main`、手动运行工作流或推送 `v*` 标签时，GitHub Actions 会构建以下 Linux 可执行文件：
+
+- `ipa-publish-linux-arm`
+- `ipa-publish-linux-arm64`
+- `ipa-publish-linux-amd64`
+
+推送 `v*` 标签（例如 `v1.1.2`）时，三个文件会自动附加到对应的 GitHub Release；普通构建产物可在 Actions 运行记录中下载。
+
+Linux 版本提供 HTTP 发布服务；Windows 托盘图标、开机自启和控制台自动隐藏仅适用于 Windows。
 
 ## 版本
 
