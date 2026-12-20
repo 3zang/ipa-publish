@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "1.2.0"
+const version = "1.2.1"
 
 func main() {
 	configFlag := flag.String("config", "", "config.ini 路径（默认使用程序同目录下的 config.ini）")

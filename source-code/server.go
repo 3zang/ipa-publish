@@ -98,7 +98,15 @@ func (s *AppServer) Handler() http.Handler {
 	mux.HandleFunc("/install/", s.handleInstall)
 	mux.HandleFunc("/files/", s.handleFiles)
 	mux.HandleFunc("/assets/manifest.json", s.handleManifest)
-	mux.Handle("/assets/", http.StripPrefix("/assets/", http.FileServer(http.FS(webAssets))))
+	assets := http.StripPrefix("/assets/", http.FileServer(http.FS(webAssets)))
+	mux.Handle("/assets/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("v") == assetVersion {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		assets.ServeHTTP(w, r)
+	}))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -177,6 +185,22 @@ func (s *AppServer) routePath(r *http.Request, value string) string {
 	return s.basePathForRequest(r) + value
 }
 
+func (s *AppServer) assetURL(r *http.Request, name string) string {
+	return s.routePath(r, "/assets/"+name+"?v="+assetVersion)
+}
+
+func versionedAssetPath(value string) string {
+	separator := "?"
+	if strings.Contains(value, "?") {
+		separator = "&"
+	}
+	return value + separator + "v=" + assetVersion
+}
+
+func appAssetVersion(app *App) string {
+	return strconv.FormatInt(app.ModTime.Unix(), 10) + "-" + version
+}
+
 func installPagePath(basePath, id string) string {
 	if basePath == "" {
 		return "/install/" + id
@@ -185,6 +209,7 @@ func installPagePath(basePath, id string) string {
 }
 
 type homePageData struct {
+	Version           string
 	BasePath          string
 	ShowFileDirectory bool
 	HomeURL           string
@@ -207,16 +232,17 @@ func (s *AppServer) handleRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := homePageData{
+		Version:           version,
 		BasePath:          s.basePathForRequest(r),
 		ShowFileDirectory: !s.cfg.HideFileDirectory,
 		HomeURL:           s.routePath(r, "/"),
 		FilesURL:          s.routePath(r, "/files/"),
-		FaviconURL:        s.routePath(r, "/assets/favicon.svg"),
-		ManifestURL:       s.routePath(r, "/assets/manifest.json"),
-		AppleTouchIconURL: s.routePath(r, "/assets/apple-touch-icon.png"),
-		ThemeScriptURL:    s.routePath(r, "/assets/theme.js"),
-		StylesheetURL:     s.routePath(r, "/assets/styles.css"),
-		AppScriptURL:      s.routePath(r, "/assets/app.js"),
+		FaviconURL:        s.assetURL(r, "favicon.svg"),
+		ManifestURL:       s.assetURL(r, "manifest.json"),
+		AppleTouchIconURL: s.assetURL(r, "apple-touch-icon.png"),
+		ThemeScriptURL:    s.assetURL(r, "theme.js"),
+		StylesheetURL:     s.assetURL(r, "styles.css"),
+		AppScriptURL:      s.assetURL(r, "app.js"),
 	}
 	var page bytes.Buffer
 	if err := s.homeTemplate.ExecuteTemplate(&page, "index.html", data); err != nil {
@@ -315,12 +341,12 @@ func (s *AppServer) appDTO(r *http.Request, app *App, base string) appDTO {
 		Size:         app.Size,
 		Modified:     app.ModTime.Format(time.RFC3339),
 		HasIcon:      app.HasIcon,
-		IconURL:      s.routePath(r, "/icon/"+app.ID+".png?v="+strconv.FormatInt(app.ModTime.Unix(), 10)),
+		IconURL:      s.routePath(r, "/icon/"+app.ID+".png?v="+appAssetVersion(app)),
 		DownloadURL:  s.routePath(r, "/ipa/"+app.ID+".ipa"),
 		ManifestURL:  manifestURL,
 		InstallURL:   itmsServicesURL(manifestURL),
 		InstallPage:  base + installPagePath(basePath, app.ID),
-		QRCodeURL:    s.routePath(r, "/qr/"+app.ID+".png?v="+strconv.FormatInt(app.ModTime.Unix(), 10)),
+		QRCodeURL:    s.routePath(r, "/qr/"+app.ID+".png?v="+appAssetVersion(app)),
 		InstallCount: s.stats.Count(app.ID),
 	}
 }
@@ -419,7 +445,11 @@ func (s *AppServer) handleIcon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Cache-Control", "public, max-age=3600")
+	if r.URL.Query().Get("v") == appAssetVersion(app) {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
 	if app.HasIcon && len(app.IconPNG) > 0 {
 		w.Header().Set("Content-Type", "image/png")
 		w.WriteHeader(http.StatusOK)
@@ -507,14 +537,14 @@ func (s *AppServer) handleInstall(w http.ResponseWriter, r *http.Request) {
 		ShowFileDirectory: !s.cfg.HideFileDirectory,
 		HomeURL:           s.routePath(r, "/"),
 		FilesURL:          s.routePath(r, "/files/"),
-		IconURL:           s.routePath(r, "/icon/"+app.ID+".png?v="+strconv.FormatInt(app.ModTime.Unix(), 10)),
+		IconURL:           s.routePath(r, "/icon/"+app.ID+".png?v="+appAssetVersion(app)),
 		InstallURL:        template.URL(itmsServicesURL(otaManifestURL(base, basePath, app))),
-		FaviconURL:        s.routePath(r, "/assets/favicon.svg"),
-		ManifestURL:       s.routePath(r, "/assets/manifest.json"),
-		AppleTouchIconURL: s.routePath(r, "/assets/apple-touch-icon.png"),
-		ThemeScriptURL:    s.routePath(r, "/assets/theme.js"),
-		StylesheetURL:     s.routePath(r, "/assets/styles.css"),
-		InstallScriptURL:  s.routePath(r, "/assets/install.js"),
+		FaviconURL:        s.assetURL(r, "favicon.svg"),
+		ManifestURL:       s.assetURL(r, "manifest.json"),
+		AppleTouchIconURL: s.assetURL(r, "apple-touch-icon.png"),
+		ThemeScriptURL:    s.assetURL(r, "theme.js"),
+		StylesheetURL:     s.assetURL(r, "styles.css"),
+		InstallScriptURL:  s.assetURL(r, "install.js"),
 	}
 
 	var page bytes.Buffer
@@ -704,12 +734,12 @@ func (s *AppServer) handleFiles(w http.ResponseWriter, r *http.Request) {
 		ParentURL:         parentURL,
 		HasParent:         hasParent,
 		Empty:             len(entries) == 0,
-		FaviconURL:        s.routePath(r, "/assets/favicon.svg"),
-		ManifestURL:       s.routePath(r, "/assets/manifest.json"),
-		AppleTouchIconURL: s.routePath(r, "/assets/apple-touch-icon.png"),
-		ThemeScriptURL:    s.routePath(r, "/assets/theme.js"),
-		StylesheetURL:     s.routePath(r, "/assets/styles.css"),
-		AppScriptURL:      s.routePath(r, "/assets/app.js"),
+		FaviconURL:        s.assetURL(r, "favicon.svg"),
+		ManifestURL:       s.assetURL(r, "manifest.json"),
+		AppleTouchIconURL: s.assetURL(r, "apple-touch-icon.png"),
+		ThemeScriptURL:    s.assetURL(r, "theme.js"),
+		StylesheetURL:     s.assetURL(r, "styles.css"),
+		AppScriptURL:      s.assetURL(r, "app.js"),
 	}
 
 	var page bytes.Buffer
@@ -752,7 +782,7 @@ func (s *AppServer) handleManifest(w http.ResponseWriter, r *http.Request) {
 			}
 			src, ok := icon["src"].(string)
 			if ok && strings.HasPrefix(src, "/") {
-				icon["src"] = base + src
+				icon["src"] = versionedAssetPath(base + src)
 			}
 		}
 	}

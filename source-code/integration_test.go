@@ -73,6 +73,9 @@ func TestIPAWorkflow(t *testing.T) {
 	if app.MinimumOS != "15.0" || !app.HasIcon {
 		t.Fatalf("unexpected app details: %+v", app)
 	}
+	if !strings.HasPrefix(app.IconURL, "/icon/"+app.ID+".png?v=") || !strings.HasSuffix(app.IconURL, "-"+version) {
+		t.Fatalf("icon URL is not cache-busted by release version: %q", app.IconURL)
+	}
 	if !strings.HasPrefix(app.InstallURL, "itms-services://?action=download-manifest&url=") {
 		t.Fatalf("unexpected install URL: %s", app.InstallURL)
 	}
@@ -189,9 +192,9 @@ func TestIPAWorkflow(t *testing.T) {
 		body         string
 		manifestHref string
 	}{
-		{name: "home", body: rootResponse.Body.String(), manifestHref: `rel="manifest" href="/assets/manifest.json"`},
-		{name: "install", body: installPage, manifestHref: `rel="manifest" href="/install/assets/manifest.json"`},
-		{name: "files", body: filesResponse.Body.String(), manifestHref: `rel="manifest" href="/assets/manifest.json"`},
+		{name: "home", body: rootResponse.Body.String(), manifestHref: `rel="manifest" href="/assets/manifest.json`},
+		{name: "install", body: installPage, manifestHref: `rel="manifest" href="/install/assets/manifest.json`},
+		{name: "files", body: filesResponse.Body.String(), manifestHref: `rel="manifest" href="/assets/manifest.json`},
 	}
 	for _, page := range pages {
 		if !strings.Contains(page.body, "/assets/theme.js") {
@@ -260,9 +263,9 @@ func TestBasePathWorkflow(t *testing.T) {
 	homePage := homeResponse.Body.String()
 	for _, expected := range []string{
 		`data-base-path="/install"`,
-		`href="/install/assets/styles.css"`,
+		`href="/install/assets/styles.css`,
 		`href="/install/files/"`,
-		`src="/install/assets/app.js"`,
+		`src="/install/assets/app.js`,
 	} {
 		if !strings.Contains(homePage, expected) {
 			t.Errorf("home page does not contain %q", expected)
@@ -315,7 +318,7 @@ func TestBasePathWorkflow(t *testing.T) {
 	for _, expected := range []string{
 		"itms-services://?action=download-manifest",
 		`data-base-path="/install"`,
-		`href="/install/assets/styles.css"`,
+		`href="/install/assets/styles.css`,
 	} {
 		if !strings.Contains(installPage, expected) {
 			t.Errorf("install page does not contain %q", expected)
@@ -404,9 +407,9 @@ func TestImplicitInstallPrefixWorkflow(t *testing.T) {
 	homePage := homeResponse.Body.String()
 	for _, expected := range []string{
 		`data-base-path="/install"`,
-		`href="/install/assets/styles.css"`,
+		`href="/install/assets/styles.css`,
 		`href="/install/files/"`,
-		`src="/install/assets/app.js"`,
+		`src="/install/assets/app.js`,
 	} {
 		if !strings.Contains(homePage, expected) {
 			t.Errorf("implicit-prefix home page does not contain %q", expected)
@@ -455,8 +458,8 @@ func TestImplicitInstallPrefixWorkflow(t *testing.T) {
 	for _, expected := range []string{
 		"itms-services://?action=download-manifest",
 		`data-base-path="/install"`,
-		`href="/install/assets/styles.css"`,
-		`rel="manifest" href="/install/assets/manifest.json"`,
+		`href="/install/assets/styles.css`,
+		`rel="manifest" href="/install/assets/manifest.json`,
 	} {
 		if !strings.Contains(installPage, expected) {
 			t.Errorf("implicit-prefix install page does not contain %q", expected)
