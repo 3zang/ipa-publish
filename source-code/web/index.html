@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f5f7">
+  <meta name="description" content="在局域网中浏览并安装 IPA 应用">
+  <title>IPA 发布器</title>
+  <link rel="icon" href="{{.FaviconURL}}" type="image/svg+xml">
+  <meta name="application-name" content="IPA 发布器">
+  <meta name="apple-mobile-web-app-title" content="IPA 发布器">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="{{.ManifestURL}}">
+  <link rel="apple-touch-icon" sizes="180x180" href="{{.AppleTouchIconURL}}">
+  <script src="{{.ThemeScriptURL}}"></script>
+  <link rel="stylesheet" href="{{.StylesheetURL}}">
+  <script src="{{.AppScriptURL}}" defer></script>
+</head>
+<body class="page-home" data-base-path="{{.BasePath}}">
+  <div class="ambient ambient-one" aria-hidden="true"></div>
+  <div class="ambient ambient-two" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="{{.HomeURL}}" aria-label="IPA 发布器首页">
+        <span class="brand-mark" aria-hidden="true"><span>i</span></span>
+        <span class="brand-copy">
+          <strong>IPA 发布器</strong>
+          <small>Local OTA</small>
+        </span>
+      </a>
+      <nav class="site-nav" aria-label="主导航">
+        <a class="nav-link" href="{{.FilesURL}}">文件目录</a>
+        <button class="nav-refresh" id="refreshButton" type="button">
+          <span class="refresh-icon" aria-hidden="true"></span>
+          <span>刷新</span>
+        </button>
+        <button class="theme-toggle" data-theme-toggle type="button">
+          <span class="theme-icon" aria-hidden="true"></span>
+          <span class="theme-label">自动</span>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero container">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="eyebrow-dot"></span> LOCAL OTA DISTRIBUTION</p>
+        <h1>把应用，<br><span>轻轻放到 iPhone 上。</span></h1>
+        <p class="hero-lead">将 IPA 文件放进发布目录，即可在同一个局域网内浏览、扫码并安装。无需上传，无需第三方服务。</p>
+        <div class="hero-actions">
+          <a class="button button-primary" href="#apps">浏览应用</a>
+          <a class="button button-quiet" href="{{.FilesURL}}">打开文件目录</a>
+        </div>
+      </div>
+
+      <div class="hero-panel" aria-label="服务概览">
+        <div class="panel-topline">
+          <span class="status-pill"><span class="status-dot"></span> 服务运行中</span>
+          <span class="panel-label">概览</span>
+        </div>
+        <div class="hero-stats">
+          <div class="stat">
+            <strong id="appCount">—</strong>
+            <span>可用应用</span>
+          </div>
+          <div class="stat">
+            <strong id="issueCount">—</strong>
+            <span>解析问题</span>
+          </div>
+        </div>
+        <div class="server-card">
+          <span class="server-icon" aria-hidden="true"></span>
+          <div>
+            <span class="server-label">当前访问地址</span>
+            <a id="serverAddress" href="{{.HomeURL}}" class="server-value">正在读取…</a>
+          </div>
+        </div>
+        <p class="panel-note">iPhone 需连接与电脑相同的 Wi‑Fi，并使用电脑的局域网 IP 访问。</p>
+      </div>
+    </section>
+
+    <section class="apps-section container" id="apps">
+      <div class="section-heading">
+        <div>
+          <p class="section-kicker">APP LIBRARY</p>
+          <h2>应用</h2>
+        </div>
+        <p class="section-note" id="resultSummary" aria-live="polite">正在扫描发布目录…</p>
+      </div>
+
+      <div class="toolbar">
+        <label class="search-field" for="searchInput">
+          <span class="search-icon" aria-hidden="true"></span>
+          <input id="searchInput" type="search" autocomplete="off" spellcheck="false" placeholder="搜索名称、Bundle ID 或版本">
+          <span class="search-shortcut" aria-hidden="true">⌘ K</span>
+        </label>
+        <button class="toolbar-button" id="toolbarRefreshButton" type="button">
+          <span class="refresh-icon" aria-hidden="true"></span>
+          重新扫描
+        </button>
+      </div>
+
+      <div class="skeleton-grid" id="loadingState" aria-label="正在加载应用">
+        <article class="skeleton-card"><span class="skeleton-icon"></span><span class="skeleton-line wide"></span><span class="skeleton-line"></span><span class="skeleton-actions"></span></article>
+        <article class="skeleton-card"><span class="skeleton-icon"></span><span class="skeleton-line wide"></span><span class="skeleton-line"></span><span class="skeleton-actions"></span></article>
+        <article class="skeleton-card"><span class="skeleton-icon"></span><span class="skeleton-line wide"></span><span class="skeleton-line"></span><span class="skeleton-actions"></span></article>
+      </div>
+
+      <div class="app-grid" id="appGrid" aria-live="polite"></div>
+
+      <div class="empty-state" id="emptyState" hidden>
+        <span class="empty-icon" aria-hidden="true"></span>
+        <h3 id="emptyTitle">发布目录中还没有 IPA</h3>
+        <p id="emptyMessage">把 .ipa 文件放入配置的发布目录，然后点击“重新扫描”。</p>
+        <a class="button button-secondary" id="emptyAction" href="{{.FilesURL}}">打开文件目录</a>
+      </div>
+
+      <div class="error-panel" id="errorPanel" role="alert" hidden>
+        <span class="error-icon" aria-hidden="true">!</span>
+        <div>
+          <h3>无法读取应用列表</h3>
+          <p id="errorMessage">请确认服务仍在运行，然后重试。</p>
+          <button class="text-button" id="errorRetryButton" type="button">重试</button>
+        </div>
+      </div>
+
+      <details class="issues-panel" id="issuesPanel" hidden>
+        <summary>
+          <span>有文件无法解析</span>
+          <span class="issue-badge" id="issueBadge">0</span>
+        </summary>
+        <ul id="issueList"></ul>
+      </details>
+    </section>
+  </main>
+
+  <footer class="site-footer container">
+    <p>IPA 发布器 <span id="versionLabel">v1.1</span></p>
+    <p>仅建议在可信的局域网内使用</p>
+  </footer>
+
+  <template id="appCardTemplate">
+    <article class="app-card">
+      <div class="app-card-head">
+        <img class="app-icon" alt="" width="72" height="72" loading="lazy">
+        <span class="file-type">IPA</span>
+      </div>
+      <div class="app-title-row">
+        <div>
+          <h3 class="app-name"></h3>
+          <p class="app-version"></p>
+        </div>
+      </div>
+      <dl class="app-facts">
+        <div class="fact fact-bundle">
+          <dt>Bundle ID</dt>
+          <dd class="app-bundle"></dd>
+        </div>
+        <div class="fact">
+          <dt>大小</dt>
+          <dd class="app-size"></dd>
+        </div>
+        <div class="fact">
+          <dt>最低系统</dt>
+          <dd class="app-os"></dd>
+        </div>
+      </dl>
+      <p class="app-path" title=""></p>
+      <div class="app-actions">
+        <a class="button button-install app-install" href="#">安装</a>
+        <button class="button button-qr app-qr" type="button">
+          <span class="qr-mini" aria-hidden="true"></span>
+          二维码
+        </button>
+      </div>
+    </article>
+  </template>
+
+  <dialog class="qr-dialog" id="qrDialog" aria-labelledby="qrDialogTitle">
+    <div class="dialog-glow" aria-hidden="true"></div>
+    <button class="dialog-close" id="closeQrButton" type="button" aria-label="关闭二维码">×</button>
+    <div class="qr-dialog-content">
+      <p class="section-kicker">SCAN TO INSTALL</p>
+      <h2 id="qrDialogTitle">扫码安装</h2>
+      <div class="qr-frame">
+        <img id="qrImage" alt="安装二维码" width="280" height="280">
+      </div>
+      <h3 id="qrAppName"></h3>
+      <p class="qr-version" id="qrAppVersion"></p>
+      <p class="qr-hint">使用 iPhone 相机扫码，在打开的页面中点按“安装”。</p>
+      <a class="button button-secondary qr-open-link" id="qrOpenLink" href="#" target="_blank" rel="noreferrer">在新窗口打开安装页</a>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <noscript>
+    <div class="noscript">需要启用 JavaScript 才能浏览应用列表。</div>
+  </noscript>
+</body>
+</html>
